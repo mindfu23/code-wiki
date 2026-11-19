@@ -12,7 +12,7 @@
 
 [build.environment]
   # Node version
-  NODE_VERSION = "20"
+  NODE_VERSION = "22"
 
 # Environment variables are set in Netlify dashboard, not here
 # Note: GITHUB_TOKEN is NOT needed for Netlify builds anymore
