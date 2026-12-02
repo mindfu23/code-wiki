@@ -26,7 +26,10 @@
  *
  * Usage:
  *   npm run build:status-digest -- --out /tmp/private-content/wiki/status
- *   Optional: --index <path to index-full.json> (default public/data/index-full.json)
+ *   Optional: --projects-status <path to project-status.yml> (default: ../projects/project-status.yml
+ *               beside --out). Its lifecycle (e.g. dormant) replaces the estimated stage; a missing
+ *               or unreadable file just leaves the estimates
+ *             --index <path to index-full.json> (default public/data/index-full.json)
  *             --days <N>  only repos pushed in the last N days (default 120)
  *             --deps <path to the JSON from build:deps>  adds a Dependencies
  *               section to each page plus dependencies.md and stack.md roll-ups; skipped
@@ -41,6 +44,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import yaml from 'js-yaml';
 import { Octokit } from '@octokit/rest';
 import type { RepoInfo } from './types.js';
 import { nm, errMsg } from './ciLog.js';
@@ -79,9 +83,42 @@ const MAX_FAILURE_RATE = 0.2;
 // The content repo itself is docs only and would quote its own pages back.
 const SKIP_REPOS = new Set(['code-wiki-content']);
 
+/** An entry in the private project-status.yml registry (same file the MCP server and Watchtower read). */
+export interface RegistryEntry {
+  lifecycle: string;
+  since?: string;
+}
+
+/**
+ * Parse project-status.yml into lower-cased repo name → entry. Entries without a plain-word
+ * lifecycle are skipped, so a typo falls back to the estimated stage. Throws on invalid YAML.
+ */
+export function parseProjectStatus(text: string): Map<string, RegistryEntry> {
+  const out = new Map<string, RegistryEntry>();
+  const raw = yaml.load(text);
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [name, value] of Object.entries(raw as Record<string, { lifecycle?: unknown; since?: unknown } | null>)) {
+    const lifecycle = value?.lifecycle;
+    if (typeof lifecycle !== 'string' || !/^[a-z][a-z-]*$/.test(lifecycle)) continue;
+    const since = value?.since;
+    out.set(name.toLowerCase(), {
+      lifecycle,
+      ...(since != null ? { since: since instanceof Date ? since.toISOString().slice(0, 10) : String(since) } : {}),
+    });
+  }
+  return out;
+}
+
+/** The registry's lifecycle wins; otherwise the stage estimated from the repo's contents. */
+export function stageFor(repo: Pick<RepoInfo, 'name' | 'completion'>, registry: Map<string, RegistryEntry>): string {
+  return registry.get(repo.name.toLowerCase())?.lifecycle ?? repo.completion?.stage ?? 'unknown';
+}
+
 interface StatusPage {
   repo: RepoInfo;
   stage: string;
+  /** Date the registry's lifecycle took effect, when it set the stage. */
+  since?: string;
   openIssues: number | null;
   commits: { date: string; message: string }[];
   files: { path: string; text: string; truncated: boolean }[];
@@ -148,8 +185,9 @@ async function fetchFileText(octokit: Octokit, owner: string, repo: string, file
   }
 }
 
-async function buildPage(octokit: Octokit, owner: string, repo: RepoInfo): Promise<StatusPage> {
-  const stage = repo.completion?.stage ?? 'unknown';
+async function buildPage(octokit: Octokit, owner: string, repo: RepoInfo, registry: Map<string, RegistryEntry>): Promise<StatusPage> {
+  const stage = stageFor(repo, registry);
+  const since = registry.get(repo.name.toLowerCase())?.since;
 
   let failed = false;
   let openIssues: number | null = null;
@@ -187,7 +225,7 @@ async function buildPage(octokit: Octokit, owner: string, repo: RepoInfo): Promi
     files.push({ path: filePath, text: truncated ? text.slice(0, MAX_CHARS_PER_FILE) : text, truncated });
   }
 
-  return { repo, stage, openIssues, commits, files, failed };
+  return { repo, stage, since, openIssues, commits, files, failed };
 }
 
 // Status files are markdown already; demote their headings two levels so
@@ -251,7 +289,7 @@ function renderPage(page: StatusPage, deps?: RepoDependencies, scannedAt?: strin
   }
   lines.push('| Stage | Last push | Open issues + PRs | Visibility |');
   lines.push('|-------|-----------|-------------------|------------|');
-  lines.push(`| ${page.stage} | ${lastPush} | ${page.openIssues ?? '-'} | ${repo.visibility ?? 'public'} |`);
+  lines.push(`| ${page.stage}${page.since ? ` since ${page.since}` : ''} | ${lastPush} | ${page.openIssues ?? '-'} | ${repo.visibility ?? 'public'} |`);
   lines.push('');
   lines.push('## Recent commits');
   lines.push('');
@@ -535,10 +573,19 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Read before outDir is replaced below. Optional: a missing registry leaves the estimated stages.
+  let registry = new Map<string, RegistryEntry>();
+  try {
+    registry = parseProjectStatus(await fs.readFile(getArg('projects-status', path.join(outDir, '..', 'projects', 'project-status.yml')), 'utf-8'));
+    console.log(`Project status registry: ${registry.size} entries`);
+  } catch {
+    console.warn('No readable project status registry; using estimated stages only.');
+  }
+
   const octokit = new Octokit({ auth: token });
   const pages: StatusPage[] = [];
   for (const [i, repo] of active.entries()) {
-    const page = await buildPage(octokit, username, repo);
+    const page = await buildPage(octokit, username, repo, registry);
     console.log(`  ${nm(repo.name)} (${i + 1}/${active.length}): ${page.commits.length} commits, ${page.files.length} status files${page.failed ? ', INCOMPLETE' : ''}`);
     pages.push(page);
   }

@@ -2,30 +2,33 @@
 title: "EthicalAIditor — Data Flow"
 tags: ["architecture", "ai", "document-editing"]
 language: "typescript"
-updated: "2026-03-30"
-description: "Architecture flow for EthicalAIditor: AI-powered document editing and ethical analysis."
+updated: "2026-12-02"
+description: "Architecture flow for EthicalAIditor: a writing editor that uses only models trained on openly licensed text."
 source_repo: "EthicalAIditor"
 ---
 
 # EthicalAIditor Data Flow
 
-AI-powered document editing and ethical analysis tool with .docx import/export.
+Writing editor with .docx import/export that uses only models trained on openly licensed text.
 
 ```mermaid
 flowchart LR
-    User([User]) --> React["React SPA<br/>Vite + Tailwind"]
+    User([User]) --> React["React SPA<br/>Netlify"]
     User -->|upload .docx| React
-    React -->|fetch| NF["Netlify Functions<br/>API Proxy"]
-    NF -->|API key| Claude["Claude API"]
-    NF -->|API key| Pleias["Pleias API"]
-    Claude --> NF
-    Pleias --> NF
-    NF --> React
+    React -->|session token| W["Cloudflare Worker<br/>auth, limits, RAG"]
+    W -->|chat| LLM["Own model server<br/>Cloud Run, Pleias 350M"]
+    W -->|embeddings| AI["Workers AI"]
+    W <-->|search| V["Vectorize"]
+    W <-->|sessions, usage, jobs| DB["D1"]
+    React -.->|desktop and mobile| Local["On-device model<br/>llama.cpp"]
+    W --> React
     React -->|export .docx| User
 ```
 
 ## Key Services
-- **Netlify Functions**: API proxy for Claude and Pleias
-- **Claude API**: AI-powered editing suggestions and analysis
-- **Pleias API**: Ethical analysis and bias detection
-- **Document processing**: .docx import/export via client-side parsing
+- **Cloudflare Worker**: session tokens, usage limits, retrieval (RAG), audit jobs. All AI calls go through it
+- **Own model server** (Flask on Cloud Run): runs Pleias 350M
+- **Workers AI + Vectorize**: embeddings and semantic search over manuscript chunks
+- **D1**: sessions, usage, style assets, audit jobs
+- **On-device models**: llama.cpp in the Electron and Capacitor apps
+- **Document processing**: .docx import/export in the browser
