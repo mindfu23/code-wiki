@@ -2664,17 +2664,18 @@ const PROJECT_DIAGRAMS = [
     id: 'ethicalaiditor',
     repoName: 'EthicalAIditor',
     name: 'EthicalAIditor',
-    description: 'AI-powered document editing and ethical analysis tool.',
+    description: 'Writing editor that uses only models trained on openly licensed text.',
     stack: ['react'],
     diagram: `flowchart LR
-    User([User]) --> React["React SPA<br/>Vite + Tailwind"]
+    User([User]) --> React["React SPA<br/>Netlify"]
     User -->|upload .docx| React
-    React -->|fetch| NF["Netlify Functions<br/>API Proxy"]
-    NF -->|API key| Claude["Claude API"]
-    NF -->|API key| Pleias["Pleias API"]
-    Claude --> NF
-    Pleias --> NF
-    NF --> React
+    React -->|session token| W["Cloudflare Worker<br/>auth, limits, RAG"]
+    W -->|chat| LLM["Own model server<br/>Cloud Run, Pleias 350M"]
+    W -->|embeddings| AI["Workers AI"]
+    W <-->|search| V["Vectorize"]
+    W <-->|sessions, usage, jobs| DB["D1"]
+    React -.->|desktop and mobile| Local["On-device model<br/>llama.cpp"]
+    W --> React
     React -->|export .docx| User`
   },
   {

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { privateSetFrom, scan } from '../../web/src/checkPublicOutputs.js';
-import { nestMarkdown, pickStatusFiles } from '../../web/src/buildStatusDigest.js';
+import { nestMarkdown, parseProjectStatus, pickStatusFiles, stageFor } from '../../web/src/buildStatusDigest.js';
 import type { RepoInfo, WikiIndex } from '../../web/src/types.js';
 
 const SECRET_BODY = 'Private roadmap. '.repeat(20);
@@ -57,4 +57,15 @@ test('pickStatusFiles prefers exact names over prefixed variants', () => {
   const repo = { markdownFiles: ['HANDOFF-old.md', 'HANDOFF-older.md', 'HANDOFF.md', 'TODO.md', 'README.md', 'notes/ROADMAP.md']
     .map(relativePath => ({ relativePath, name: relativePath, fileType: 'md' })) } as unknown as RepoInfo;
   assert.deepEqual(pickStatusFiles(repo), ['TODO.md', 'notes/ROADMAP.md', 'HANDOFF.md', 'HANDOFF-old.md']);
+});
+
+test('project-status registry sets the stage, case-insensitively; bad or missing entries fall back', () => {
+  const reg = parseProjectStatus('# note\nMyApp:\n  lifecycle: dormant\n  since: 2026-12-02\n  note: "a: b"\nTypo:\n  lifecycle: "Not A Word"\nEmpty:\n');
+  assert.deepEqual(reg.get('myapp'), { lifecycle: 'dormant', since: '2026-12-02' });
+  const repo = (name: string, stage?: string) => ({ name, completion: stage ? { stage } : undefined }) as unknown as RepoInfo;
+  assert.equal(stageFor(repo('MYAPP', 'in-progress'), reg), 'dormant');
+  assert.equal(stageFor(repo('Typo', 'shipped'), reg), 'shipped');
+  assert.equal(stageFor(repo('Empty', 'shipped'), reg), 'shipped');
+  assert.equal(stageFor(repo('Other'), reg), 'unknown');
+  assert.equal(parseProjectStatus('').size, 0);
 });
