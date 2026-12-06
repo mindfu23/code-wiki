@@ -149,26 +149,46 @@ export async function cloneRepo(url: string, targetDir: string): Promise<CloneRe
   }
 }
 
+/** Folders never searched for nested repositories. */
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'vendor', '__pycache__']);
+
 /**
- * Find all git repositories in a directory (non-recursive, only immediate children)
+ * Find git repositories under a directory, up to `maxDepth` folder levels down (default 2), so
+ * grouping folders such as `school-projects/app` are found. Repositories are searched too:
+ * a folder with its own `.git` directory inside a repo is a separate project (e.g. `games`
+ * is a small workspace repo holding `games/board-app`). Submodules have a `.git` file, not
+ * a directory, so they are not counted.
  */
-export async function findGitRepos(parentDir: string): Promise<string[]> {
+export async function findGitRepos(parentDir: string, maxDepth = 2): Promise<string[]> {
   const repos: string[] = [];
 
-  try {
-    const entries = await fs.readdir(parentDir, { withFileTypes: true });
-
-    for (const entry of entries) {
-      if (entry.isDirectory() && !entry.name.startsWith('.')) {
-        const repoPath = path.join(parentDir, entry.name);
-        if (await isGitRepo(repoPath)) {
-          repos.push(repoPath);
-        }
-      }
+  async function walk(dir: string, depth: number): Promise<void> {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      logger.error('gitUtils', `Failed to scan ${dir}`, error);
+      return;
     }
-  } catch (error) {
-    logger.error('gitUtils', `Failed to scan ${parentDir}`, error);
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
+      const childPath = path.join(dir, entry.name);
+      if (await isGitRepo(childPath)) repos.push(childPath);
+      if (depth < maxDepth) await walk(childPath, depth + 1);
+    }
   }
 
+  await walk(parentDir, 1);
   return repos;
+}
+
+/**
+ * True when a repo should be left out: its GitHub repo name, or any folder on its path below
+ * the source directory, is in `skip` (lower-case names).
+ */
+export function isSkippedRepo(repoPath: string, sourceDir: string, skip: string[], remoteUrl?: string | null): boolean {
+  if (!skip.length) return false;
+  const folders = path.relative(sourceDir, repoPath).split(path.sep).filter(Boolean);
+  const remoteName = remoteUrl?.match(/[/:]([^/:]+?)(?:\.git)?$/)?.[1];
+  return [...folders, ...(remoteName ? [remoteName] : [])].some((n) => skip.includes(n.toLowerCase()));
 }

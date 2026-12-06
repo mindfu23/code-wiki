@@ -7,6 +7,9 @@ import * as path from 'path';
 export interface Config {
   /** Directories containing git repos to index */
   sourceDirectories: string[];
+  /** Repo or folder names to leave out of the index (SKIP_REPOS); matched case-insensitively against the
+   *  repo folder, its GitHub repo name, and every folder on its path, so a grouping folder skips all inside it. */
+  skipRepos: string[];
   /** Path to curated wiki content */
   wikiDirectory: string;
   /** Private wiki content (local clone of the private content repo's wiki/). PRIVATE_WIKI_DIR, else
@@ -74,6 +77,7 @@ function defaultPrivateWikiDir(wikiDir: string): string {
 export function loadConfig(): Config {
   return {
     sourceDirectories: (process.env.SOURCE_DIRS || '').split(',').map(s => s.trim()).filter(Boolean),
+    skipRepos: (process.env.SKIP_REPOS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
     wikiDirectory: process.env.WIKI_DIR || './wiki',
     privateWikiDirectory: process.env.PRIVATE_WIKI_DIR || defaultPrivateWikiDir(process.env.WIKI_DIR || './wiki'),
     preferencesDirectory: process.env.PREFERENCES_DIR || undefined,
