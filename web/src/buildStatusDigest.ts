@@ -31,6 +31,8 @@
  *               or unreadable file just leaves the estimates
  *             --index <path to index-full.json> (default public/data/index-full.json)
  *             --days <N>  only repos pushed in the last N days (default 120)
+ *             --watchtower <path to the JSON from build:watchtower>  adds a Live status line
+ *               (Watchtower's latest finding) to each watched app's page; skipped if missing
  *             --deps <path to the JSON from build:deps>  adds a Dependencies
  *               section to each page plus dependencies.md and stack.md roll-ups; skipped
  *               quietly if the file is missing (that step failed or didn't run)
@@ -49,6 +51,7 @@ import { Octokit } from '@octokit/rest';
 import type { RepoInfo } from './types.js';
 import { nm, errMsg } from './ciLog.js';
 import type { DependencyReport, RepoDependencies } from './buildDependencyReport.js';
+import { readWatchtowerStatus, liveStatusLine, type WatchtowerStatus } from './buildWatchtowerStatus.js';
 
 // Basenames that count as status notes. Matched case-insensitively against
 // the file name only, e.g. TODO.md, TODO_alt.md, HANDOFF-rearchitecture.md,
@@ -265,7 +268,7 @@ function pageDescription(page: StatusPage): string {
 
 // `updated` is the repo's last push rather than today's date, so a page only
 // changes (and the content repo only gets a commit) when the repo does.
-function renderPage(page: StatusPage, deps?: RepoDependencies, scannedAt?: string | null): string {
+function renderPage(page: StatusPage, deps?: RepoDependencies, scannedAt?: string | null, live?: WatchtowerStatus | null): string {
   const { repo } = page;
   const lastPush = day(repo.lastCommitDate);
   const lines: string[] = [];
@@ -291,6 +294,11 @@ function renderPage(page: StatusPage, deps?: RepoDependencies, scannedAt?: strin
   lines.push('|-------|-----------|-------------------|------------|');
   lines.push(`| ${page.stage}${page.since ? ` since ${page.since}` : ''} | ${lastPush} | ${page.openIssues ?? '-'} | ${repo.visibility ?? 'public'} |`);
   lines.push('');
+  const liveLine = liveStatusLine(live ?? null, repo.name);
+  if (liveLine) {
+    lines.push(liveLine);
+    lines.push('');
+  }
   lines.push('## Recent commits');
   lines.push('');
   if (page.commits.length === 0) {
@@ -547,6 +555,53 @@ function renderOverview(pages: StatusPage[], days: number): string {
   return lines.join('\n');
 }
 
+/**
+ * Repos that look dormant but aren't recorded as anything: no push in `days`
+ * days and no entry in the project-status registry. Oldest push first. The
+ * owner decides; this only suggests (see renderDormantCandidates). Pure.
+ */
+export function selectDormantCandidates(repos: RepoInfo[], registry: Map<string, RegistryEntry>, days: number, now = Date.now()): RepoInfo[] {
+  const cutoff = now - days * 24 * 60 * 60 * 1000;
+  return repos
+    .filter(r => !SKIP_REPOS.has(r.name) && !registry.has(r.name.toLowerCase()))
+    .filter(r => !r.lastCommitDate || Date.parse(r.lastCommitDate) < cutoff)
+    .sort((a, b) => (a.lastCommitDate ?? '').localeCompare(b.lastCommitDate ?? ''));
+}
+
+/** The private "Looks dormant?" page: one row per candidate plus registry entries to paste. Pure. */
+export function renderDormantCandidates(candidates: RepoInfo[], days: number): string {
+  const lines = [
+    '---',
+    'title: "Looks dormant?"',
+    'tags: ["status", "auto-generated", "lifecycle"]',
+    `description: ${yamlStr(`Repos with no push in ${days} days and no entry in project-status.yml: suggestions only`)}`,
+    'visibility: "private"',
+    '---',
+    '',
+    '# Looks dormant?',
+    '',
+    `Repos with **no push in ${days} days** and **no entry** in \`wiki/projects/project-status.yml\`. ` +
+      'Nothing is changed automatically. For each one, add an entry (any lifecycle: `dormant`, `shipped`, `archived`, ...) ' +
+      'and it drops off this list. Auto-generated nightly by `buildStatusDigest.ts`.',
+    '',
+  ];
+  if (!candidates.length) {
+    lines.push('_None: every quiet repo has a registry entry._', '');
+    return lines.join('\n');
+  }
+  lines.push('| Repo | Last push | Estimated stage | Visibility |', '|------|-----------|-----------------|------------|');
+  for (const r of candidates) {
+    lines.push(`| ${r.name} | ${day(r.lastCommitDate)} | ${r.completion?.stage ?? '-'} | ${r.visibility ?? 'public'} |`);
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  lines.push('', 'Entries to paste into `project-status.yml` after checking each one (edit the lifecycle and note):', '', '```yaml');
+  for (const r of candidates) {
+    lines.push(`${r.name}:`, '  lifecycle: dormant', `  since: ${today}`, `  note: "No push since ${day(r.lastCommitDate)}; confirm"`);
+  }
+  lines.push('```', '');
+  return lines.join('\n');
+}
+
 async function main(): Promise<void> {
   const token = process.env.GITHUB_TOKEN;
   const username = process.env.GITHUB_USERNAME;
@@ -554,6 +609,8 @@ async function main(): Promise<void> {
   const indexPath = getArg('index', path.join('public', 'data', 'index-full.json'));
   const days = parseInt(getArg('days', '120'), 10);
   const depsPath = getArg('deps', '');
+  // Written earlier in the same workflow by build:watchtower; missing = no Live status lines.
+  const watchtower = await readWatchtowerStatus(getArg('watchtower', '') || undefined);
 
   if (!token) {
     console.error('GITHUB_TOKEN env var is required');
@@ -613,16 +670,19 @@ async function main(): Promise<void> {
   const depsByRepo = new Map((depReport?.repos ?? []).map(r => [r.repo, r]));
 
   for (const page of pages) {
-    const md = renderPage(page, depsByRepo.get(page.repo.name), depReport?.scannedAt);
+    const md = renderPage(page, depsByRepo.get(page.repo.name), depReport?.scannedAt, watchtower);
     await fs.writeFile(path.join(outDir, `${page.repo.name}.md`), md, 'utf-8');
   }
   await fs.writeFile(path.join(outDir, 'overview.md'), renderOverview(pages, days), 'utf-8');
+  const dormant = selectDormantCandidates(index.repos, registry, days);
+  await fs.writeFile(path.join(outDir, 'dormant-candidates.md'), renderDormantCandidates(dormant, days), 'utf-8');
+  console.log(`Looks dormant? ${dormant.length} quiet repo(s) without a registry entry.`);
   if (depReport) {
     await fs.writeFile(path.join(outDir, 'dependencies.md'), renderDependencyRollup(depReport, pages), 'utf-8');
     await fs.writeFile(path.join(outDir, 'stack.md'), renderStackRollup(depReport, pages), 'utf-8');
   }
   if (failedCount) console.warn(`${failedCount} page(s) are incomplete because a GitHub call failed.`);
-  console.log(`Wrote ${pages.length + (depReport ? 3 : 1)} files to ${outDir}`);
+  console.log(`Wrote ${pages.length + (depReport ? 4 : 2)} files to ${outDir}`);
 }
 
 // Run only as a script, so tests can import the helpers above.

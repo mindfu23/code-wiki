@@ -5,6 +5,11 @@ language: "python"
 updated: "2026-10-22"
 source_repo: "generic_modules"
 description: "Unattended agent pipelines stop on a subscription usage limit, write an incident note with spend diagnostics, and refuse to resume until it is diagnosed"
+taxonomy:
+  type: pattern
+  stack: [python]
+  domain: [ai-tooling, developer-tools]
+  visibility: public
 ---
 
 # Agent pipeline usage-limit incidents

@@ -5,6 +5,10 @@ language: "go"
 updated: "2026-03-30"
 description: "Architecture flow for Gastown: multi-agent orchestration CLI written in Go."
 source_repo: "gastown"
+taxonomy:
+  type: diagram
+  visibility: public
+  domain: [developer-tools, ai-tooling]
 ---
 
 # Gastown Data Flow

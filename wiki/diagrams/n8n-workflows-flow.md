@@ -5,6 +5,10 @@ language: "typescript"
 updated: "2026-03-30"
 description: "Architecture flow for n8n Workflows: novel orchestration pipeline on self-hosted GCP."
 source_repo: "n8n_workflows"
+taxonomy:
+  type: diagram
+  visibility: public
+  domain: [developer-tools]
 ---
 
 # n8n Workflows Data Flow

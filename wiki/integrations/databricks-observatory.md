@@ -4,6 +4,11 @@ description: "Guide for ingesting observatory metrics into Databricks Community 
 tags: ["databricks", "observability", "analytics", "data-engineering"]
 language: "python"
 updated: "2026-03-22"
+taxonomy:
+  type: integration
+  stack: [python]
+  domain: [observability]
+  visibility: public
 ---
 
 # Databricks Observatory — Setup Guide

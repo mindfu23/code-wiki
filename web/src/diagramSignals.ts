@@ -1,11 +1,12 @@
 /**
  * Diagram Staleness Detection
  *
- * Computes structural signals (dependency names, function files, src dirs) for each
- * diagrammed project and compares against the previously stored state. If signals
- * have changed, the diagram is flagged as stale.
+ * Computes structural signals (dependency names, function files, src dirs, and
+ * infrastructure: worker folders, wrangler.toml, Dockerfile, CI workflows) for each
+ * diagrammed project and compares them with the repo's state when the diagram was
+ * last edited. Any difference flags the diagram stale until the diagram is updated.
  *
- * Run: npx tsx src/diagramSignals.ts
+ * Run: npx tsx src/diagramSignals.ts [--previous <last run's diagram-signals.json>]
  * Environment: GITHUB_TOKEN, GITHUB_USERNAME (same as indexBuilder)
  */
 
@@ -47,16 +48,16 @@ function loadEnvFallback(): void {
 
 loadEnvFallback();
 
-// Projects to track — maps diagram id to GitHub repo name
 /**
- * Diagram id -> GitHub repo name, read from wiki/diagrams/<id>-flow.md frontmatter (`source_repo`).
+ * Diagram id -> GitHub repo name and the diagram's own `updated:` date, read from
+ * wiki/diagrams/<id>-flow.md frontmatter (`source_repo`, `updated`).
  * Not hardcoded: private repos' diagrams live only in the private content repo (overlaid into wiki/
  * before this runs in CI), and their names must not appear in this public repo or its CI logs.
  */
-function loadDiagramRepos(): Record<string, string> {
+function loadDiagramRepos(): Record<string, { repo: string; updated: string }> {
   const wikiDir = process.env.WIKI_DIR || path.resolve(process.cwd(), '..', 'wiki');
   const diagramsDir = path.join(wikiDir, 'diagrams');
-  const repos: Record<string, string> = {};
+  const repos: Record<string, { repo: string; updated: string }> = {};
   let files: string[] = [];
   try {
     files = readdirSync(diagramsDir).filter(f => f.endsWith('-flow.md'));
@@ -67,41 +68,54 @@ function loadDiagramRepos(): Record<string, string> {
     const text = readFileSync(path.join(diagramsDir, file), 'utf-8');
     const fm = text.startsWith('---') ? text.split('---')[1] : '';
     const m = fm.match(/^source_repo:\s*"?([^"\n]+)"?\s*$/m);
-    if (m) repos[file.replace(/-flow\.md$/, '')] = m[1].trim();
+    const u = fm.match(/^updated:\s*['"]?([0-9]{4}-[0-9]{2}-[0-9]{2})/m);
+    if (m) repos[file.replace(/-flow\.md$/, '')] = { repo: m[1].trim(), updated: u?.[1] ?? '' };
   }
   return repos;
 }
 
-const DIAGRAM_REPOS = loadDiagramRepos();
+/** What a diagram depends on, one hash per signal. */
+export type Signals = Record<string, string>;
 
-interface SignalEntry {
-  depsHash: string;
-  functionsHash: string;
-  srcDirsHash: string;
+export interface SignalEntry {
+  /** True while any signal differs from the baseline. Cleared only by updating the diagram. */
   stale: boolean;
+  /** Signal names that differ from the baseline (deps, functions, srcDirs, infra). */
+  changed: string[];
+  /** The diagram's `updated:` date when the baseline was taken. */
+  baselineFrom: string;
+  /** Signals as they were when the diagram was last updated. */
+  baseline: Signals;
   lastChecked: string;
 }
 
 type SignalsFile = Record<string, SignalEntry>;
 
+/**
+ * The next entry for one diagram. The baseline is the repo's state when the
+ * diagram was last edited (its `updated:` date): editing the diagram resets it,
+ * nothing else does. So a flag stays up until someone looks at the diagram,
+ * instead of clearing itself the next night. An entry from the old format (or
+ * none) starts a baseline and is not flagged. Pure.
+ */
+export function nextEntry(prev: Partial<SignalEntry> | undefined, current: Signals, diagramUpdated: string, now: string): SignalEntry {
+  const fresh = !prev?.baseline || prev.baselineFrom !== diagramUpdated;
+  const baseline = fresh ? current : { ...current, ...prev!.baseline };
+  // A signal new to this version (absent from an old baseline) joins it unflagged.
+  const changed = Object.keys(current).filter(k => baseline[k] !== current[k]).sort();
+  return { stale: changed.length > 0, changed, baselineFrom: diagramUpdated, baseline, lastChecked: now };
+}
+
 function hash(input: string): string {
   return createHash('sha256').update(input).digest('hex').slice(0, 12);
 }
 
-async function fetchPackageJsonDeps(
-  octokit: Octokit,
-  owner: string,
-  repo: string
-): Promise<string> {
+async function fetchPackageJsonDeps(octokit: Octokit, owner: string, repo: string): Promise<string> {
   try {
     const { data } = await octokit.repos.getContent({ owner, repo, path: 'package.json' });
     if ('content' in data && data.content) {
-      const decoded = Buffer.from(data.content, 'base64').toString('utf-8');
-      const pkg = JSON.parse(decoded);
-      const depNames = [
-        ...Object.keys(pkg.dependencies || {}),
-        ...Object.keys(pkg.devDependencies || {}),
-      ].sort();
+      const pkg = JSON.parse(Buffer.from(data.content, 'base64').toString('utf-8'));
+      const depNames = [...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})].sort();
       return hash(depNames.join(','));
     }
   } catch {
@@ -110,22 +124,40 @@ async function fetchPackageJsonDeps(
   return hash('');
 }
 
-async function fetchDirListing(
-  octokit: Octokit,
-  owner: string,
-  repo: string,
-  dirPath: string
-): Promise<string> {
+/** Entries of a folder (name + blob sha), or [] if it doesn't exist. */
+async function listDir(octokit: Octokit, owner: string, repo: string, dirPath: string): Promise<{ name: string; sha: string; type: string }[]> {
   try {
     const { data } = await octokit.repos.getContent({ owner, repo, path: dirPath });
-    if (Array.isArray(data)) {
-      const names = data.map(f => f.name).sort();
-      return hash(names.join(','));
-    }
+    if (Array.isArray(data)) return data.map(f => ({ name: f.name, sha: f.sha, type: f.type }));
   } catch {
     // Directory doesn't exist
   }
-  return hash('');
+  return [];
+}
+
+const names = (entries: { name: string }[]) => hash(entries.map(e => e.name).sort().join(','));
+
+/**
+ * Infrastructure a diagram usually draws: Cloudflare Workers (worker or workers-* folders,
+ * wrangler.toml), a Dockerfile (Cloud Run) and CI workflows. Config files count
+ * by content (their blob sha), folders by their file names.
+ */
+async function fetchInfra(octokit: Octokit, owner: string, repo: string): Promise<string> {
+  const root = await listDir(octokit, owner, repo, '');
+  const parts: string[] = [];
+  for (const e of root.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (/^(wrangler\.toml|wrangler\.jsonc?|Dockerfile|cloudbuild\.ya?ml|app\.ya?ml)$/i.test(e.name)) parts.push(`${e.name}:${e.sha}`);
+    if (e.type === 'dir' && /^workers?([-_].*)?$/i.test(e.name)) {
+      parts.push(`${e.name}/:${names(await listDir(octokit, owner, repo, e.name))}`);
+    }
+  }
+  parts.push(`workflows:${names(await listDir(octokit, owner, repo, '.github/workflows'))}`);
+  return hash(parts.join('|'));
+}
+
+function getArg(name: string): string | undefined {
+  const i = process.argv.indexOf(`--${name}`);
+  return i !== -1 ? process.argv[i + 1] : undefined;
 }
 
 async function main() {
@@ -137,71 +169,63 @@ async function main() {
     return;
   }
 
+  const DIAGRAM_REPOS = loadDiagramRepos();
   const octokit = new Octokit({ auth: GITHUB_TOKEN });
   const outputPath = path.resolve(__dirname, '../public/data/diagram-signals.json');
+  // Last run's file. In CI, public/data starts empty, so the workflow passes the copy in the
+  // private content repo; without it every run had no history and nothing could be flagged.
+  const previousPath = getArg('previous') ?? outputPath;
 
-  // Load existing signals
   let existing: SignalsFile = {};
   try {
-    const raw = await fs.readFile(outputPath, 'utf-8');
-    existing = JSON.parse(raw);
+    existing = JSON.parse(await fs.readFile(previousPath, 'utf-8'));
   } catch {
-    // No existing file
+    console.log('No previous diagram signals: taking a baseline for every diagram.');
   }
 
   const signals: SignalsFile = {};
   const now = new Date().toISOString();
-
   console.log('Computing diagram staleness signals...');
 
   // Logs use a counter, not repo names: CI logs for this public repo are public.
   let n = 0;
+  let failed = 0;
   const total = Object.keys(DIAGRAM_REPOS).length;
-  for (const [id, repoName] of Object.entries(DIAGRAM_REPOS)) {
+  for (const [id, { repo, updated }] of Object.entries(DIAGRAM_REPOS)) {
     n++;
     try {
-      const depsHash = await fetchPackageJsonDeps(octokit, GITHUB_USERNAME, repoName);
-      const functionsHash = await fetchDirListing(octokit, GITHUB_USERNAME, repoName, 'netlify/functions');
-      const srcDirsHash = await fetchDirListing(octokit, GITHUB_USERNAME, repoName, 'src');
-
-      const prev = existing[id];
-      const changed = prev && (
-        prev.depsHash !== depsHash ||
-        prev.functionsHash !== functionsHash ||
-        prev.srcDirsHash !== srcDirsHash
-      );
-
-      signals[id] = {
-        depsHash,
-        functionsHash,
-        srcDirsHash,
-        stale: changed || false,
-        lastChecked: now,
+      const current: Signals = {
+        deps: await fetchPackageJsonDeps(octokit, GITHUB_USERNAME, repo),
+        functions: names(await listDir(octokit, GITHUB_USERNAME, repo, 'netlify/functions')),
+        srcDirs: names(await listDir(octokit, GITHUB_USERNAME, repo, 'src')),
+        infra: await fetchInfra(octokit, GITHUB_USERNAME, repo),
       };
-
-      const status = changed ? ' [STALE]' : '';
-      console.log(`  diagram ${n}/${total}${status}`);
-    } catch (err) {
+      signals[id] = nextEntry(existing[id], current, updated, now);
+      const e = signals[id];
+      console.log(`  diagram ${n}/${total}${e.stale ? ` [STALE: ${e.changed.join(', ')}]` : ''}`);
+    } catch {
+      failed++;
       console.warn(`  diagram ${n}/${total}: error fetching signals`);
-      // Preserve previous entry if fetch fails
-      if (existing[id]) {
-        signals[id] = { ...existing[id], lastChecked: now };
-      }
+      // Keep the previous entry (and its flag) if the fetch fails.
+      if (existing[id]) signals[id] = { ...existing[id], lastChecked: now };
     }
   }
 
+  await fs.mkdir(path.dirname(outputPath), { recursive: true });
   await fs.writeFile(outputPath, JSON.stringify(signals, null, 2));
   console.log(`\nSignals written to ${outputPath}`);
 
   const staleCount = Object.values(signals).filter(s => s.stale).length;
-  if (staleCount > 0) {
-    console.log(`${staleCount} diagram(s) may need updating.`);
-  } else {
-    console.log('All diagrams are up to date.');
-  }
+  console.log(staleCount > 0
+    ? `${staleCount} of ${total} diagram(s) changed since they were last updated.`
+    : `All ${total} diagrams match their repos as of their last update.`);
+  // A silent pass is how a wrong diagram went unnoticed: make failures visible.
+  if (failed) console.log(`::warning::${failed} of ${total} diagram signal fetches failed`);
 }
 
-main().catch(err => {
-  console.error('Diagram signals failed:', err);
-  process.exit(1);
-});
+if (process.argv[1] && /diagramSignals\.(ts|js)$/.test(process.argv[1])) {
+  main().catch(err => {
+    console.error('Diagram signals failed:', err);
+    process.exit(1);
+  });
+}

@@ -36,7 +36,8 @@
  *   npm run build:deps -- --out /tmp/dependency-report.json --cache /tmp/private-content/data/dependency-scan.json
  *   Optional: --index <index-full.json> --days <N> --scan auto|always|never --code-scan on|off
  *             --models-out <path>  also write the model feed: every checkable
- *               model id found in code, with an app count but no repo names,
+ *               model id found in code and the repos using it (write it only to
+ *               the private content repo),
  *               for a liveness monitor such as Watchtower (MODEL_FEED_URL)
  *
  * Env vars: GITHUB_TOKEN (reads every repo, as for the status digest), GITHUB_USERNAME.
