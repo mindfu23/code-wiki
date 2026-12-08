@@ -399,8 +399,14 @@ async function main(): Promise<void> {
         path.dirname(repoLocationsPath ?? indexFullPath ?? process.cwd()),
       );
 
-  const allEntries = combined.repos;
-  console.log(`Loaded ${allEntries.length} repos total (merged).\n`);
+  // SKIP_REPOS (comma-separated names, same variable as the MCP server): repos to leave out entirely,
+  // matched against the repo name and every folder on its local path.
+  const skip = (process.env.SKIP_REPOS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const isSkipped = (e: { name: string; localPath?: string }) =>
+    [e.name, ...(e.localPath ? e.localPath.split(path.sep) : [])].some((n) => skip.includes(n.toLowerCase()));
+  const allEntries = combined.repos.filter((e) => !isSkipped(e));
+  const skippedCount = combined.repos.length - allEntries.length;
+  console.log(`Loaded ${allEntries.length} repos total (merged)${skippedCount ? `; ${skippedCount} left out by SKIP_REPOS` : ''}.\n`);
 
   const projectLower = opts.project?.toLowerCase();
   const targets = projectLower

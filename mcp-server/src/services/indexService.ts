@@ -7,7 +7,7 @@ import * as path from 'path';
 import { Config, RepoIndex, RepoMetadata, WikiDocument, createEmptyIndex, CURRENT_INDEX_VERSION } from '../types/index.js';
 import { CacheService } from './cacheService.js';
 import { WikiService } from './wikiService.js';
-import { findGitRepos, getLatestCommit, getRemoteUrl, isGitRepo } from '../utils/gitUtils.js';
+import { findGitRepos, getLatestCommit, getRemoteUrl, isGitRepo, isSkippedRepo } from '../utils/gitUtils.js';
 import { logger } from '../utils/logger.js';
 import { writeRepoLocationsPage } from '../utils/repoLocationsGenerator.js';
 
@@ -116,7 +116,7 @@ export class IndexService {
           }
 
           const metadata = await this.indexRepo(repoPath);
-          if (metadata) {
+          if (metadata && !isSkippedRepo(repoPath, sourceDir, this.config.skipRepos ?? [], metadata.remoteUrl)) {
             repos.push(metadata);
           }
         }
