@@ -3,6 +3,13 @@ title: "New Project Setup Cheatsheet"
 description: "Step-by-step commands and URLs for wiring up a new React+Vite+Supabase+Netlify project from scaffold to live prototype"
 tags: ["setup", "supabase", "netlify", "gcp", "n8n", "pwa", "capacitor"]
 updated: "2026-03-12"
+taxonomy:
+  type: pattern
+  stack: [react, vite]
+  platform: [web, mobile]
+  deployTarget: [netlify]
+  domain: [developer-tools]
+  visibility: public
 ---
 
 # New Project Setup Cheatsheet
