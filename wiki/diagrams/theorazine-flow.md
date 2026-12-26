@@ -5,6 +5,9 @@ language: "typescript"
 updated: "2026-03-30"
 description: "Architecture flow for Theorazine: calculator and theory exploration tool with Perplexity integration."
 source_repo: "Theorazine"
+taxonomy:
+  type: diagram
+  visibility: public
 ---
 
 # Theorazine Data Flow

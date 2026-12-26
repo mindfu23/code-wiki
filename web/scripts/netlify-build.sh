@@ -59,6 +59,14 @@ if [ -n "$PRIVATE_CONTENT_TOKEN" ] && [ -n "$PRIVATE_CONTENT_REPO" ]; then
     echo "  - Overlaid public/data/ (sensitive files excluded)"
   fi
 
+  # The project-status registry (lifecycle per repo) is private: bundle it for
+  # dashboard-data.ts, which shows it to signed-in sessions only. Never served.
+  if [ -f /tmp/private-content/wiki/projects/project-status.yml ]; then
+    mkdir -p private-data
+    cp /tmp/private-content/wiki/projects/project-status.yml private-data/project-status.yml
+    echo "  - Overlaid (private-data/): project-status.yml"
+  fi
+
   # Overlay wiki content (repo-locations.md, personal docs, future taxonomy)
   if [ -d /tmp/private-content/wiki ]; then
     cp -r /tmp/private-content/wiki/* ../wiki/

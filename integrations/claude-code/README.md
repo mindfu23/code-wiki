@@ -112,3 +112,17 @@ any git repository; this directory contains only generic code, fake-content fixt
 ```bash
 cd integrations/claude-code/hooks && python3 -m unittest discover -s tests
 ```
+
+## Local jobs (`local-jobs/`)
+
+Small scripts that keep a local install current and tell you when it needs a person. They find code-wiki and its
+`private-content/` clone from their own real location, so you can symlink them from anywhere (e.g. `~/.config/code-wiki/`).
+
+| Script | Run by | What it does |
+|---|---|---|
+| `daily-at-session.sh` | `SessionStart` hook | At most once a day, in the background: runs `taxonomy-report.sh`. Used instead of launchd because macOS privacy protection blocks launchd jobs from reading `~/Documents`. |
+| `taxonomy-report.sh` | `daily-at-session.sh` | Runs `private-sync.sh`, then a dry-run `seed-taxonomy.ts --create-stubs` into `~/.cache/code-wiki/taxonomy-proposals.txt`. Never applies. |
+| `private-sync.sh` | `taxonomy-report.sh` | Fast-forwards the private clone only when it has no local edits; writes one OK/ATTENTION line to `~/.cache/code-wiki/private-sync.txt`. |
+| `attention.py` | `SessionStart` hook | One line when something needs a person: sync problems, uncommitted private edits, reports changed since last read. `--seen` marks reports read. |
+
+Overrides for tests: `PRIVATE_CLONE`, `SYNC_STATE`, `CW_CACHE`, `CW_NODE_BIN`.

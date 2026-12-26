@@ -69,3 +69,21 @@ test('project-status registry sets the stage, case-insensitively; bad or missing
   assert.equal(stageFor(repo('Other'), reg), 'unknown');
   assert.equal(parseProjectStatus('').size, 0);
 });
+
+test('selectDormantCandidates: quiet repos without a registry entry, oldest first', async () => {
+  const { selectDormantCandidates, renderDormantCandidates } = await import('../../web/src/buildStatusDigest.js');
+  const now = Date.parse('2026-12-08T00:00:00Z');
+  const repos = [
+    { name: 'Fresh', lastCommitDate: '2026-12-01T00:00:00Z' },
+    { name: 'Quiet', lastCommitDate: '2026-05-01T00:00:00Z' },
+    { name: 'Older', lastCommitDate: '2026-01-01T00:00:00Z' },
+    { name: 'Recorded', lastCommitDate: '2026-01-01T00:00:00Z' },
+    { name: 'code-wiki-content', lastCommitDate: '2026-01-01T00:00:00Z' },
+  ] as never[];
+  const registry = new Map([['recorded', { lifecycle: 'dormant' }]]) as never;
+  const got = selectDormantCandidates(repos, registry, 120, now).map((r: { name: string }) => r.name);
+  assert.deepEqual(got, ['Older', 'Quiet']);
+  const page = renderDormantCandidates(selectDormantCandidates(repos, registry, 120, now), 120);
+  assert.match(page, /visibility: "private"/);
+  assert.match(page, /^Older:\n  lifecycle: dormant/m);
+});

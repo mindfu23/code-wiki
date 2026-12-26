@@ -5,6 +5,10 @@ language: "php"
 updated: "2026-03-30"
 description: "Architecture flow for Technicalistic: WordPress Full Site Editing block theme."
 source_repo: "JBWordPressTheme"
+taxonomy:
+  type: diagram
+  visibility: public
+  domain: [content-tools]
 ---
 
 # Technicalistic WP Theme Data Flow

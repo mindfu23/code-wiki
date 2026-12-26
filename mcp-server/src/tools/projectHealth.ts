@@ -5,10 +5,11 @@
 import { MetricsService } from '../services/metricsService.js';
 import { Config } from '../types/config.js';
 import { loadProjectStatus, statusFor } from '../utils/projectStatus.js';
+import { loadWatchtowerStatus, liveFor } from '../utils/watchtowerStatus.js';
 
 export const projectHealthTool = {
   name: 'project_health',
-  description: 'Get health status for projects including last commit, deploy status, CI/CD status, traffic level, and convention compliance (CLAUDE.md, .env.example, .gitignore, netlify.toml), and lifecycle status from the project-status registry (dormant = paused, not maintained). Returns all projects if no project name specified.',
+  description: 'Get health status for projects including last commit, deploy status, CI/CD status, traffic level, and convention compliance (CLAUDE.md, .env.example, .gitignore, netlify.toml), lifecycle status from the project-status registry (dormant = paused, not maintained), and live: the latest hourly Watchtower finding for the deployed app (up/down/degraded, since when) plus any retired model ids in its code. Returns all projects if no project name specified.',
   inputSchema: {
     type: 'object' as const,
     properties: {
@@ -26,9 +27,11 @@ export async function handleProjectHealth(
   config?: Pick<Config, 'wikiDirectory' | 'privateWikiDirectory'>
 ): Promise<string> {
   const status = config ? loadProjectStatus(config) : new Map();
+  const watchtower = config ? loadWatchtowerStatus(config) : null;
   const health = (await metricsService.getProjectHealth(args.project)).map(p => {
     const s = statusFor(status, p.name);
-    return s ? { ...p, status: s } : p;
+    const live = liveFor(watchtower, p.name);
+    return { ...p, ...(s ? { status: s } : {}), ...(live ? { live } : {}) };
   });
 
   if (health.length === 0) {
@@ -52,6 +55,7 @@ export async function handleProjectHealth(
   return JSON.stringify({
     summary: {
       totalProjects: health.length,
+      ...(watchtower ? { appsDownOrUnhealthy: health.filter(p => p.live?.apps.some(a => a.status === 'down' || a.status === 'unhealthy')).length } : {}),
       projectsWithErrors: errorCount,
       projectsWithConventionIssues: conventionIssues,
     },

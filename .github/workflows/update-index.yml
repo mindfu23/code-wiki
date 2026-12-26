@@ -75,7 +75,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.REPO_ACCESS_TOKEN || secrets.GITHUB_TOKEN }}
           GITHUB_USERNAME: ${{ github.repository_owner }}
-        run: npm run build:signals
+        run: npm run build:signals -- --previous /tmp/private-content/web/public/data/diagram-signals.json
 
       - name: Build taxonomy
         working-directory: web
@@ -114,7 +114,7 @@ jobs:
         # locked package against OSV advisories, caching the results in the
         # private content repo at data/dependency-scan.json (outside
         # web/public/data, so Netlify never serves it). It also writes
-        # data/models.json, the model ids found in code (no repo names), which
+        # data/models.json, the model ids found in code and the repos using each, which
         # Watchtower reads to check each one is still served. The report itself
         # goes to /tmp for the digest step and isn't committed.
         # A failure here never blocks the status digest: pages are then
@@ -143,6 +143,20 @@ jobs:
         working-directory: web
         run: npm run build:advisories -- --deps /tmp/dependency-report.json --out /tmp/private-content/data/advisories.json
 
+      - name: Copy Watchtower's latest findings
+        # Reads the private watchtower repo's registry.json and state/state.json
+        # and writes data/watchtower-status.json in the private content repo:
+        # each app's live status and the retired model ids in its code. The
+        # status digest below adds a Live status line from it, and the MCP
+        # project_health tool reads it from the local content clone.
+        # A failure here never blocks the digest: pages then have no Live line.
+        continue-on-error: true
+        working-directory: web
+        env:
+          GITHUB_TOKEN: ${{ secrets.REPO_ACCESS_TOKEN || secrets.GITHUB_TOKEN }}
+          GITHUB_USERNAME: ${{ github.repository_owner }}
+        run: npm run build:watchtower -- --out /tmp/private-content/data/watchtower-status.json
+
       - name: Build per-app status digest
         # Copies each active repo's TODO / HANDOFF / NEXT / ROADMAP / STATUS
         # notes, last 5 commit messages and open issue count into
@@ -158,7 +172,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.REPO_ACCESS_TOKEN || secrets.GITHUB_TOKEN }}
           GITHUB_USERNAME: ${{ github.repository_owner }}
-        run: npm run build:status-digest -- --out /tmp/private-content/wiki/status --deps /tmp/dependency-report.json
+        run: npm run build:status-digest -- --out /tmp/private-content/wiki/status --deps /tmp/dependency-report.json --watchtower /tmp/private-content/data/watchtower-status.json
 
       - name: Copy generated files to private content repo
         run: |

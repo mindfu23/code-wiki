@@ -11,6 +11,7 @@
 import { Handler, HandlerEvent } from '@netlify/functions';
 import * as fs from 'fs';
 import * as path from 'path';
+import yaml from 'js-yaml';
 import {
   assessCompletion,
   emptySentinels,
@@ -62,6 +63,32 @@ interface ProjectHealthRow {
   /** Lifecycle-stage classification — static sentinels from the index,
    *  refined with live deploy/actions/issues data at request time. */
   completion?: CompletionAssessment;
+  /** Lifecycle from the private project-status registry (signed-in sessions only).
+   *  When present, the Observatory shows it instead of the estimated stage. */
+  lifecycle?: { value: string; since?: string; note?: string };
+}
+
+/**
+ * The project-status registry (private content repo → wiki/projects/project-status.yml),
+ * copied into private-data/ by scripts/netlify-build.sh. Lower-cased repo name → entry.
+ * Missing or unreadable = empty map, so the table falls back to estimated stages.
+ */
+function loadLifecycleRegistry(): Map<string, { value: string; since?: string; note?: string }> {
+  const out = new Map<string, { value: string; since?: string; note?: string }>();
+  for (const p of [path.join(process.cwd(), 'private-data/project-status.yml'), path.resolve('./private-data/project-status.yml')]) {
+    try {
+      const raw = yaml.load(fs.readFileSync(p, 'utf-8')) as Record<string, { lifecycle?: unknown; since?: unknown; note?: unknown } | null>;
+      for (const [name, v] of Object.entries(raw ?? {})) {
+        if (typeof v?.lifecycle !== 'string') continue;
+        const since = v.since instanceof Date ? v.since.toISOString().slice(0, 10) : v.since != null ? String(v.since) : undefined;
+        out.set(name.toLowerCase(), { value: v.lifecycle, ...(since ? { since } : {}), ...(v.note != null ? { note: String(v.note) } : {}) });
+      }
+      return out;
+    } catch {
+      // try the next path
+    }
+  }
+  return out;
 }
 
 // --- GitHub API helpers ---
@@ -237,6 +264,8 @@ const handler: Handler = async (event: HandlerEvent) => {
     // Owner, viewer-passcode, and editor-passcode sessions all see the full index.
     const access = getAccessLevel(event);
     const includePrivate = access.canReadPrivate;
+    // Lifecycle is private (owner notes), so only sessions that may read private data get it.
+    const lifecycles = includePrivate ? loadLifecycleRegistry() : new Map();
 
     if (!includePrivate && anonCache && Date.now() - anonCache.at < ANON_CACHE_TTL_MS) {
       return { statusCode: 200, headers: { ...headers, ...ANON_CACHE_HEADERS, 'X-Cache': 'HIT' }, body: anonCache.body };
@@ -370,6 +399,7 @@ const handler: Handler = async (event: HandlerEvent) => {
             githubUrl: ghRepo?.html_url,
             actionsUrl,
             completion,
+            ...(lifecycles.has(name.toLowerCase()) ? { lifecycle: lifecycles.get(name.toLowerCase()) } : {}),
           };
         })
       );

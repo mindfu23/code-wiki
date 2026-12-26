@@ -5,6 +5,9 @@ language: "typescript"
 updated: "2026-03-30"
 description: "Architecture flow for SearchBard: AI-powered search with multi-provider fallback."
 source_repo: "SearchBard"
+taxonomy:
+  type: diagram
+  visibility: public
 ---
 
 # SearchBard Data Flow

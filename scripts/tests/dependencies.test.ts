@@ -240,16 +240,42 @@ test('findModels picks model IDs out of source, skips docs, lockfiles and packag
   assert.deepEqual(findModels(join(dir, 'missing')), []);
 });
 
-test('buildModelFeed keeps checkable ids, drops fragments and names no repos', () => {
+test('findModels skips root tests/, pytest files, owner/ prefixes and non-model deepseek words', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'models2-'));
+  const files: Record<string, string> = {
+    'app.py': [
+      "fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent`)",
+      "hf('hpcai-tech/grok-1'); placeholder = 'anthropic/claude-3-opus'",
+      "client = OpenAI(base_url=DEEPSEEK); model = 'deepseek-flash'  # see deepseek-api docs",
+      "hf('deepseek-ai/DeepSeek-V3')",
+    ].join('\n'),
+    'tests/models/registry.py': "M = 'gemma-1.1-2b-it'\n",
+    'test_essay.py': "m = 'claude-3-5-sonnet-20241022'\n",
+    'conftest.py': "m = 'gpt-4-turbo'\n",
+  };
+  for (const [f, body] of Object.entries(files)) {
+    mkdirSync(join(dir, f, '..'), { recursive: true });
+    writeFileSync(join(dir, f), body);
+  }
+  execFileSync('git', ['init', '-q', dir]);
+  execFileSync('git', ['-C', dir, 'add', '.']);
+  assert.deepEqual(findModels(dir), ['deepseek-ai/deepseek-v3', 'deepseek-flash', 'gemini-2.5-flash']);
+});
+
+test('buildModelFeed keeps checkable ids, lists their repos, skips self-referencing repos', () => {
   const feed = buildModelFeed([
-    { models: ['gpt-4o-mini', 'gpt-3.5', 'gpt-5.x', 'claude-3.5-sonnet', 'claude-opus', 'claude-haiku-4-5', 'sonar-pro'] },
-    { models: ['gpt-4o-mini', 'meta-llama/llama-3.1-8b-instruct', 'deepseek-chat', 'gemini-2.0-flash'] },
+    { repo: 'A', models: ['gpt-4o-mini', 'gpt-3.5', 'gpt-5.x', 'claude-3.5-sonnet', 'claude-opus', 'claude-haiku-4-5', 'sonar-pro', 'claude-opus-5-5-medium'] },
+    { repo: 'b', models: ['gpt-4o-mini', 'meta-llama/llama-3.1-8b-instruct', 'deepseek-chat', 'gemini-2.0-flash', 'gemma-7b-test-lora', 'deepseek-api', 'deepseek-flash', 'deepseek-v2-lite-chat.yaml', 'deepseek-r1-distill-qwen-7b'] },
+    { repo: 'watchtower', models: ['gemini-2.0-flash-001'] },
+    { repo: 'code-wiki', models: ['chatgpt-4o-latest'] },
   ]);
   assert.deepEqual(feed.models, [
-    { id: 'claude-haiku-4-5', provider: 'anthropic', apps: 1 },
-    { id: 'deepseek-chat', provider: 'deepseek', apps: 1 },
-    { id: 'gemini-2.0-flash', provider: 'google', apps: 1 },
-    { id: 'gpt-4o-mini', provider: 'openai', apps: 2 },
+    { id: 'claude-haiku-4-5', provider: 'anthropic', apps: 1, repos: ['A'] },
+    { id: 'claude-opus-5-5', provider: 'anthropic', apps: 1, repos: ['A'] },
+    { id: 'deepseek-chat', provider: 'deepseek', apps: 1, repos: ['b'] },
+    { id: 'deepseek-flash', provider: 'deepseek', apps: 1, repos: ['b'] },
+    { id: 'gemini-2.0-flash', provider: 'google', apps: 1, repos: ['b'] },
+    { id: 'gpt-4o-mini', provider: 'openai', apps: 2, repos: ['A', 'b'] },
   ]);
   assert.deepEqual(Object.keys(feed), ['models'], 'no date, so the file only changes when the models do');
 });

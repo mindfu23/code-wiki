@@ -2432,9 +2432,12 @@ function sortDashboardProjects(projects) {
         stale: 6,
         abandoned: 7,
       };
-      const aStage = a.completion?.stage ?? 'stub';
-      const bStage = b.completion?.stage ?? 'stub';
-      return dir * ((stageOrder[aStage] ?? 99) - (stageOrder[bStage] ?? 99));
+      // A registry lifecycle (signed-in only) sorts among the estimated stages it resembles.
+      const lifecycleOrder = { mature: 0, shipped: 1, 'pre-release': 2, experimental: 3, dormant: 6, deprecated: 7, archived: 7 };
+      const rank = (p) => p.lifecycle
+        ? (lifecycleOrder[p.lifecycle.value] ?? 99)
+        : (stageOrder[p.completion?.stage ?? 'stub'] ?? 99);
+      return dir * (rank(a) - rank(b));
     }
 
     // String columns (name)
@@ -2456,7 +2459,26 @@ const COMPLETION_STAGE_META = {
   abandoned:     { label: 'Abandoned',   color: '#b91c1c', bg: '#fee2e2' },
 };
 
-function completionBadge(completion) {
+// Lifecycles recorded in the project-status registry (shown to signed-in sessions only).
+const LIFECYCLE_META = {
+  mature:        { label: 'Mature',       color: '#15803d', bg: '#dcfce7' },
+  shipped:       { label: 'Shipped',      color: '#166534', bg: '#d1fae5' },
+  'pre-release': { label: 'Pre-release',  color: '#a16207', bg: '#fef9c3' },
+  experimental:  { label: 'Experimental', color: '#1d4ed8', bg: '#dbeafe' },
+  dormant:       { label: 'Dormant',      color: '#475569', bg: '#e2e8f0' },
+  deprecated:    { label: 'Deprecated',   color: '#c2410c', bg: '#ffedd5' },
+  archived:      { label: 'Archived',     color: '#b91c1c', bg: '#fee2e2' },
+};
+
+function completionBadge(completion, lifecycle) {
+  // The registry is the owner's own record, so it wins over the estimate. A
+  // solid border marks it as recorded, not guessed.
+  if (lifecycle && lifecycle.value) {
+    const meta = LIFECYCLE_META[lifecycle.value] || { label: lifecycle.value, color: '#475569', bg: '#e2e8f0' };
+    const est = completion?.stage ? `Estimated from the repo: ${(COMPLETION_STAGE_META[completion.stage] || {}).label || completion.stage}` : '';
+    const tooltip = [`Recorded in project-status.yml${lifecycle.since ? ` since ${lifecycle.since}` : ''}`, lifecycle.note, est].filter(Boolean).join('\n');
+    return `<span class="completion-badge" title="${escapeHtml(tooltip)}" style="display:inline-block;padding:1px 7px;border-radius:10px;font-size:0.72rem;font-weight:600;color:${meta.color};background:${meta.bg};border:1px solid ${meta.color};white-space:nowrap;">${escapeHtml(meta.label)}</span>`;
+  }
   if (!completion || !completion.stage) return '-';
   const meta = COMPLETION_STAGE_META[completion.stage] || COMPLETION_STAGE_META.stub;
   // Build a tooltip showing axis scores and reasons so a user can trace *why*
@@ -2514,7 +2536,7 @@ function renderDashboardTable(data, tbody) {
       <td>${actionsCell}</td>
       <td>${issuesCell}</td>
       <td>${p.deploySuccessRate < 1 ? Math.round(p.deploySuccessRate * 100) + '%' : p.deployPlatform ? '100%' : '-'}</td>
-      <td>${completionBadge(p.completion)}</td>
+      <td>${completionBadge(p.completion, p.lifecycle)}</td>
     </tr>`;
   }).join('');
 }

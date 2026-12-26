@@ -5,6 +5,10 @@ language: "typescript"
 updated: "2026-12-02"
 description: "Architecture flow for EthicalAIditor: a writing editor that uses only models trained on openly licensed text."
 source_repo: "EthicalAIditor"
+taxonomy:
+  type: diagram
+  visibility: public
+  domain: [content-tools, ai-tooling]
 ---
 
 # EthicalAIditor Data Flow

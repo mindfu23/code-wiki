@@ -5,6 +5,10 @@ language: "typescript"
 updated: "2026-03-30"
 description: "Architecture flow for Code Wiki: MCP server + Netlify SPA + GitHub Actions index pipeline."
 source_repo: "code-wiki"
+taxonomy:
+  type: diagram
+  visibility: public
+  domain: [knowledge-management, developer-tools]
 ---
 
 # Code Wiki Data Flow
