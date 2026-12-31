@@ -16,6 +16,12 @@ Configuration (environment, e.g. the `env` block of your Claude Code settings):
                              routing hint when the prompt matches (e.g. send cross-project questions
                              to a specific tool). Works even when no knowledge dirs are configured.
                              Default: ~/.cache/code-wiki/recall-hits-<host>.jsonl
+                             Its optional "common_words" list names words that appear in most of your
+                             prompts (your own folder names, "push", ...); they are ignored when scoring.
+
+Prompts that the client generates (task notifications, slash-command wrappers, continuation
+summaries) are skipped, and editor preambles are removed before scoring. Each note is shown at
+most once per session, and again after 24 hours in a long one (literal symptom matches always show).
 
 A note is any `*.md` file with YAML-style frontmatter. Fields used: `name`,
 `description`, optional `symptoms` (literal error strings, as an inline list or a
@@ -42,6 +48,15 @@ RELATIVE_CUTOFF = 0.6  # later hits must score at least this fraction of the top
 DESC_CHARS = 150
 MIN_PROMPT_CHARS = 15
 MAX_PROMPT_CHARS = 6000
+REPEAT_AFTER_S = 24 * 3600  # a note already shown in this session stays quiet for this long
+
+# Text the client writes, not the user: nothing in it is a question to look up.
+GENERATED_PROMPT = re.compile(
+    r"\s*(<task-notification|<agent-message|\[SYSTEM NOTIFICATION|\[Subagent hand-back\]|<command-(message|name)|<local-command-|\[Request interrupted"
+    r"|This session is being continued from|Another Claude session sent)")
+PREAMBLE = re.compile(
+    r"<(ide_opened_file|ide_selection|system-reminder|local-command-caveat|local-command-stdout)>.*?</\1>"
+    r"|\[Image[^\]]*\]", re.S)
 
 STOPWORDS = set("""
 about above after again against all also always among another any anything are around because been
@@ -79,6 +94,25 @@ def tokens(text: str) -> set[str]:
             if len(t) >= 4 or (has_digit and len(t) >= 3):
                 out.add(t)
     return out
+
+
+def clean_prompt(prompt: str) -> str:
+    """The user's own words: "" for generated prompts, otherwise the text without preambles."""
+    return "" if GENERATED_PROMPT.match(prompt) else PREAMBLE.sub(" ", prompt).strip()
+
+
+def rules_config() -> dict:
+    path = Path(os.path.expanduser(os.environ.get("CODE_WIKI_ACTION_RULES", "~/.config/code-wiki/action-rules.json")))
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def common_words() -> set[str]:
+    words = rules_config().get("common_words")
+    return {str(w).lower() for w in words} if isinstance(words, list) else set()
 
 
 def parse_frontmatter(text: str) -> dict:
@@ -151,8 +185,8 @@ def load_notes(dirs: list[Path]) -> list[dict]:
 
 
 def score(prompt: str, notes: list[dict]) -> list[tuple[float, dict, list[str]]]:
-    p_tokens = tokens(prompt)
-    if not p_tokens or not notes:
+    p_tokens = tokens(prompt) - common_words()
+    if not notes:
         return []
     n = len(notes)
     df: dict[str, int] = {}
@@ -201,9 +235,36 @@ def threshold_for(n_notes: int) -> float:
     return max(1.5, 9.0 * math.log(n_notes + 1) / math.log(301))
 
 
+def drop_repeats(hits: list, session_id: str) -> list:
+    """Leave out notes this session has already been shown, and remember the rest."""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", session_id)[:64]
+    if not hits or not safe:
+        return hits
+    path = Path(os.path.expanduser(f"~/.cache/code-wiki/recall-seen/{safe}.json"))
+    try:
+        seen = json.loads(path.read_text())
+        seen = seen if isinstance(seen, dict) else {}
+    except (OSError, ValueError):
+        seen = {}
+    now = time.time()
+    fresh = [h for h in hits if any(m.startswith('"') for m in h[2])
+             or now - float(seen.get(h[1]["file"], 0)) > REPEAT_AFTER_S]
+    if fresh:
+        seen.update({h[1]["file"]: now for h in fresh})
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(seen))
+            os.replace(tmp, path)
+        except OSError:
+            pass
+    return fresh
+
+
 def recall(prompt: str) -> list:
     dirs = knowledge_dirs()
-    if not dirs or len(prompt.strip()) < MIN_PROMPT_CHARS:
+    prompt = clean_prompt(prompt)
+    if not dirs or len(prompt) < MIN_PROMPT_CHARS:
         return []
     notes = load_notes(dirs)
     hits = [h for h in score(prompt[:MAX_PROMPT_CHARS], notes) if h[0] >= threshold_for(len(notes))]
@@ -214,11 +275,8 @@ def recall(prompt: str) -> list:
 
 
 def prompt_hints(prompt: str) -> list[str]:
-    path = Path(os.path.expanduser(os.environ.get("CODE_WIKI_ACTION_RULES", "~/.config/code-wiki/action-rules.json")))
-    try:
-        hints = json.loads(path.read_text()).get("prompt_hints", [])
-    except (OSError, ValueError):
-        return []
+    prompt = clean_prompt(prompt)
+    hints = rules_config().get("prompt_hints", [])
     out = []
     for h in hints:
         try:
@@ -250,14 +308,14 @@ def format_context(hits) -> str:
 def main() -> int:
     if len(sys.argv) >= 3 and sys.argv[1] == "--query":
         q = " ".join(sys.argv[2:])
-        for s, note, matched in score(q, load_notes(knowledge_dirs()))[:8]:
+        for s, note, matched in score(clean_prompt(q), load_notes(knowledge_dirs()))[:8]:
             print(f"{s:6.2f}  {note['file']}  {matched}")
         return 0
     start = time.monotonic()
     try:
         payload = json.load(sys.stdin)
         prompt = str(payload.get("prompt") or "")
-        hits = recall(prompt)
+        hits = drop_repeats(recall(prompt), str(payload.get("session_id") or ""))
         hints = prompt_hints(prompt)
         elapsed = (time.monotonic() - start) * 1000
         if os.environ.get("CODE_WIKI_KNOWLEDGE_DIRS"):
