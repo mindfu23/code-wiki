@@ -99,10 +99,53 @@ class ActionGuardTests(unittest.TestCase):
         payload["tool_input"]["file_path"] = "/tmp/x.js"; payload["session_id"] = "s5"
         self.assertEqual(run("action_guard.py", payload, **self.env), (0, ""))
 
-    def test_missing_rules_or_bad_input_is_silent(self):
+    def test_missing_rules_or_bad_input_is_an_error(self):
         env = dict(self.env); env["CODE_WIKI_ACTION_RULES"] = str(Path(self.tmp.name) / "none.json")
-        self.assertEqual(run("action_guard.py", {"tool_name": "Bash", "tool_input": {"command": "netlify deploy"}}, **env), (0, ""))
-        self.assertEqual(run("action_guard.py", "garbage", **self.env), (0, ""))
+        self.assertEqual(run("action_guard.py", {"tool_name": "Bash", "tool_input": {"command": "netlify deploy"}}, **env), (1, ""))
+        self.assertEqual(run("action_guard.py", "garbage", **self.env), (1, ""))
+
+
+class RunHookTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+
+    def go(self, body, session="s1", **env):
+        script = self.dir / "h.py"
+        if body is not None:
+            script.write_text(body)
+        r = subprocess.run([sys.executable, str(HOOKS / "run_hook.py"), "PreToolUse", str(script)],
+                           input=json.dumps({"session_id": session}), capture_output=True, text=True,
+                           env={**os.environ, "CLAUDE_HOOK_ERROR_DIR": str(self.dir / "err"), **env})
+        self.assertEqual(r.returncode, 0)
+        return r.stdout
+
+    def test_healthy_output_is_unchanged(self):
+        self.assertEqual(self.go("print('hi')"), "hi\n")
+        self.assertEqual(self.go("pass"), "")
+        self.assertFalse((self.dir / "err").exists())
+
+    def test_failures_are_reported(self):
+        cases = {"ZeroDivisionError": "1/0", "SyntaxError": "def (", "exit status 2": "raise SystemExit(2)"}
+        for n, (expected, body) in enumerate(cases.items()):
+            out = json.loads(self.go(body, session=f"c{n}"))
+            self.assertIn(expected, out["systemMessage"])
+            self.assertIn(expected, out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("ZeroDivisionError", (self.dir / "err/errors.log").read_text())
+
+    def test_missing_script_and_timeout(self):
+        self.assertIn("missing", json.loads(self.go(None))["systemMessage"])
+        out = self.go("import time; time.sleep(5)", session="t", CLAUDE_HOOK_TIMEOUT="0.3")
+        self.assertIn("timed out", json.loads(out)["systemMessage"])
+
+    def test_warns_once_per_session_and_keeps_partial_output(self):
+        body = "import sys; print('note'); sys.exit('bad rule')"
+        self.assertIn("note", self.go(body))
+        second = json.loads(self.go(body))
+        self.assertNotIn("systemMessage", second)
+        self.assertEqual(second["hookSpecificOutput"]["additionalContext"], "note")
+        self.assertIn("systemMessage", json.loads(self.go(body, session="s2")))
 
 
 class ProjectContextTests(unittest.TestCase):
