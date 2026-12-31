@@ -57,6 +57,35 @@ class RecallHintTests(unittest.TestCase):
         rc, out = run("recall_hint.py", {"prompt": "Please refactor this function for clarity and speed."}, **env)
         self.assertNotIn("Routing hint", out)
 
+    PROMPT = "I ran netlify deploy --dir=dist and VITE_ values are undefined on the live site"
+
+    def test_generated_prompts_are_skipped(self):
+        for wrap in ("<task-notification>\n{}\n</task-notification>", "<command-message>{}</command-message>",
+                     "<agent-message from=\"a1\">\n{}\n</agent-message>", "[SYSTEM NOTIFICATION - NOT USER INPUT]\n{}",
+                     "This session is being continued from a previous conversation. {}"):
+            self.assertEqual(run("recall_hint.py", {"prompt": wrap.format(self.PROMPT)}, **self.env), (0, ""))
+
+    def test_editor_preamble_is_not_scored(self):
+        pre = f"<ide_opened_file>{self.PROMPT}</ide_opened_file>\n"
+        self.assertEqual(run("recall_hint.py", {"prompt": pre + "Please tidy the wording of my essay."}, **self.env), (0, ""))
+        self.assertIn("example_netlify", run("recall_hint.py", {"prompt": "<ide_opened_file>x</ide_opened_file>" + self.PROMPT}, **self.env)[1])
+
+    def test_note_shown_once_per_session(self):
+        ask = lambda s: run("recall_hint.py", {"prompt": self.PROMPT, "session_id": s}, **self.env)[1]
+        self.assertIn("example_netlify", ask("a"))
+        self.assertEqual(ask("a"), "")
+        self.assertIn("example_netlify", ask("b"))
+
+    def test_symptom_repeats_in_session(self):
+        p = {"prompt": "Every call fails: 'owner subscription required' from the widget service", "session_id": "a"}
+        for _ in range(2):
+            self.assertIn("example_widget_api_403.md", run("recall_hint.py", p, **self.env)[1])
+
+    def test_common_words_are_ignored(self):
+        rules = Path(self.tmp.name) / "r.json"
+        rules.write_text(json.dumps({"common_words": ["netlify", "deploy", "dist", "vite", "dir", "live", "site", "values", "undefined"]}))
+        self.assertEqual(run("recall_hint.py", {"prompt": self.PROMPT}, CODE_WIKI_ACTION_RULES=str(rules), **self.env), (0, ""))
+
     def test_unconfigured_or_bad_input_is_silent(self):
         env = dict(self.env); env.pop("CODE_WIKI_KNOWLEDGE_DIRS")
         self.assertEqual(run("recall_hint.py", {"prompt": "netlify deploy dist vite"}, **env), (0, ""))
