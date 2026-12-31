@@ -20,7 +20,8 @@ Rule fields (all regexes are Python `re`, case-insensitive):
   message       one-line note shown to the model (required)
   note_file     optional file name to point at, resolved in CODE_WIKI_KNOWLEDGE_DIRS
 
-See action-rules.example.json. Fail-safe: any error -> no output, exit 0.
+See action-rules.example.json. Errors go to stderr with exit status 1 (never 2, which would block the
+call). Run it through run_hook.py, which reports the failure and always exits 0.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from pathlib import Path
 
 
@@ -78,7 +80,8 @@ def seen_file(session_id: str) -> Path:
     return Path(os.path.expanduser(f"~/.cache/code-wiki/guard-seen/{safe}.json"))
 
 
-def evaluate(payload: dict, rules: list[dict]) -> tuple[list[str], list[str]]:
+def evaluate(payload: dict, rules: list[dict], bad: list[str]) -> tuple[list[str], list[str]]:
+    """Return (notes, ids of rules that fired); unusable rules are described in `bad`."""
     tool_name = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
     if not isinstance(tool_input, dict):
@@ -91,12 +94,16 @@ def evaluate(payload: dict, rules: list[dict]) -> tuple[list[str], list[str]]:
     notes, fired = [], []
     for rule in rules:
         rid = rule.get("id")
-        if not rid or rid in seen or "tools" not in rule or "message" not in rule:
+        if not rid or "tools" not in rule or "message" not in rule:
+            bad.append(f"{rid or 'rule without id'}: missing id, tools or message")
+            continue
+        if rid in seen:
             continue
         try:
             if not matches(rule, tool_name, tool_input):
                 continue
-        except re.error:
+        except re.error as e:
+            bad.append(f"{rid}: bad regex ({e})")
             continue
         line = f"- {rule['message']}"
         if rule.get("note_file"):
@@ -117,13 +124,16 @@ def evaluate(payload: dict, rules: list[dict]) -> tuple[list[str], list[str]]:
 
 
 def main() -> int:
+    bad: list[str] = []
     try:
         payload = json.load(sys.stdin)
         rp = rules_path()
         if not rp.is_file():
+            if os.environ.get("CODE_WIKI_ACTION_RULES"):  # configured, so its absence is a fault
+                raise FileNotFoundError(f"rules file not found: {rp}")
             return 0
         rules = json.loads(rp.read_text()).get("rules", [])
-        notes, fired = evaluate(payload, rules)
+        notes, fired = evaluate(payload, rules, bad)
         if notes:
             context = "Known gotcha for this action, from the local knowledge store:\n" + "\n".join(notes)
             print(json.dumps({"hookSpecificOutput": {
@@ -137,8 +147,12 @@ def main() -> int:
                                          "tool": payload.get("tool_name"), "rules": fired}) + "\n")
             except OSError:
                 pass
-    except Exception:  # never interfere with the tool call
-        pass
+    except Exception:
+        traceback.print_exc()
+        return 1
+    if bad:
+        print("unusable rule(s): " + "; ".join(bad), file=sys.stderr)
+        return 1
     return 0
 
 

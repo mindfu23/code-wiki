@@ -10,7 +10,9 @@ markdown notes with frontmatter, e.g. an agent-memory folder or wiki notes) in f
 | `hooks/project_context.py` | `SessionStart` | A briefing of up to ~10 lines on the repo you're in: stack, platforms, deploy targets and services **detected live from its manifests**, facets from its taxonomy record (if any), warnings from `session_checks` (e.g. retired model ids found by `git grep` in tracked, non-markdown files), and up to 3 notes that name the project. Writes nothing into the repo. |
 | `hooks/action_guard.py` | `PreToolUse` | Matches the tool call (Bash command, file path, written content) against your rules; adds a one-line gotcha plus a pointer. Inform-only: never blocks or edits the call. Each rule fires once per session. |
 
-Both are fail-safe: missing config, bad input or any error results in no output and exit status 0.
+No hook ever blocks. `recall_hint.py` and `project_context.py` stay silent on any error. `action_guard.py` exits 1 on an
+error or an unusable rule; run it through `hooks/run_hook.py`, which shows a warning once per session, logs the details to
+`~/.cache/claude-hook-errors/errors.log` and exits 0. The wrapper works for any hook script that fails with a non-zero status.
 
 ## Why pointers, not content
 
@@ -46,7 +48,7 @@ effective lever: put the exact error text you would paste into a prompt.
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "timeout": 5,
       "command": "f=\"$HOME/path/to/code-wiki/integrations/claude-code/hooks/recall_hint.py\"; [ -f \"$f\" ] || exit 0; CODE_WIKI_KNOWLEDGE_DIRS=\"$HOME/path/to/notes\" /usr/bin/env python3 \"$f\" || true" }] }],
     "PreToolUse": [{ "matcher": "Bash|Write|Edit|MultiEdit", "hooks": [{ "type": "command", "timeout": 5,
-      "command": "f=\"$HOME/path/to/code-wiki/integrations/claude-code/hooks/action_guard.py\"; [ -f \"$f\" ] || exit 0; CODE_WIKI_KNOWLEDGE_DIRS=\"$HOME/path/to/notes\" /usr/bin/env python3 \"$f\" || true" }] }]
+      "command": "d=\"$HOME/path/to/code-wiki/integrations/claude-code/hooks\"; CODE_WIKI_KNOWLEDGE_DIRS=\"$HOME/path/to/notes\" /usr/bin/env python3 \"$d/run_hook.py\" PreToolUse \"$d/action_guard.py\" || echo '{\"systemMessage\":\"run_hook.py failed: action guard is off\"}'" }] }]
   }
 }
 ```
