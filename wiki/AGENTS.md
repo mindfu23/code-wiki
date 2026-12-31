@@ -24,7 +24,7 @@ This repository is a personal code wiki containing documented, reusable code pat
 
 ## User Preferences
 
-**Important**: Before making technology choices, architecture recommendations, or suggesting tools/libraries, agents should check the user's preferences using `get_preferences`.
+**Important**: Before making technology choices, architecture recommendations, or suggesting tools/libraries, agents should check the user's preferences using `get_preferences`. If your owner's rules are already loaded in your session, follow those and use `get_preferences` only for what they don't cover.
 
 The preferences directory contains:
 - Coding standards and style guides
@@ -62,7 +62,7 @@ description: "Brief description"
 
 ## Best Practices
 
-1. **Check preferences first**: Before recommending technologies or architectures, use `get_preferences` to understand user standards
+1. **Check preferences first**: Before recommending technologies or architectures, use `get_preferences` to understand user standards (only for what your already-loaded rules don't cover)
 2. When asked to implement something, search the wiki first
 3. Wiki results are boosted in relevance - they represent curated, tested code
 4. If wiki doesn't have what's needed, search repos for similar patterns
